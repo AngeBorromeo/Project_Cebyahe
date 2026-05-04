@@ -7,6 +7,9 @@ import 'package:my_animation/onboardingpage1.dart';
 import 'package:my_animation/onboardingpage2.dart';
 import 'package:my_animation/onboardingpage3.dart';
 import 'package:my_animation/homepage.dart';
+import 'package:my_animation/searchpage.dart';
+import 'package:my_animation/profile_page.dart';
+import 'package:my_animation/about_page.dart';
 
 
 
@@ -30,7 +33,9 @@ class CebyaheApp extends StatelessWidget {
         '/intro2': (context) => const OnboardingPage2(),
         '/intro3': (context) => const OnboardingPage3(),
         '/home': (context) => const HomePage(),
+        '/search': (context) => const SearchPage(),
+        '/profile': (context) => const ProfilePage(), 
       },
     );
   }
-}
+} 
