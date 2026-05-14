@@ -138,7 +138,7 @@ class AboutPage extends StatelessWidget {
       _NavItem(icon: Icons.person_rounded),
     ];
 
-    final navRoutes = ['/home', '/search', '/card', '/profile'];
+    final navRoutes = ['/home', '/search', '/schedule', '/profile'];
 
     return Container(
       decoration: BoxDecoration(
