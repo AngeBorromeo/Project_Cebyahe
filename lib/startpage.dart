@@ -69,7 +69,7 @@ class StartPage extends StatelessWidget {
               Padding(
                 padding: const EdgeInsets.only(bottom: 20),
                 child: Text(
-                  "Tap anywhere in the screen to get started!",
+                  "Tap here to be started!",
                   style: TextStyle(
                     fontSize: 12,
                     color: Colors.brown.withOpacity(0.7),

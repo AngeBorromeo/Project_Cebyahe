@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'dart:convert';
 import 'dart:math' as math;
 import 'route_data.dart';
+import 'offline_page.dart';
 
 class RouteDetailPage extends StatefulWidget {
   final CebuRoute route;
@@ -17,6 +20,7 @@ class _RouteDetailPageState extends State<RouteDetailPage>
   late AnimationController _fadeController;
   late Animation<double> _fadeAnimation;
   bool _isFavorite = false;
+  String _passengerType = 'Regular';
 
   @override
   void initState() {
@@ -26,12 +30,162 @@ class _RouteDetailPageState extends State<RouteDetailPage>
     _fadeAnimation =
         CurvedAnimation(parent: _fadeController, curve: Curves.easeInOut);
     _fadeController.forward();
+    _loadPassengerType();
+    _loadFavoriteState();
+  }
+
+  Future<void> _loadPassengerType() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (mounted) {
+      setState(() {
+        _passengerType = prefs.getString('passenger_type') ?? 'Regular';
+      });
+    }
+  }
+
+  Future<void> _loadFavoriteState() async {
+    final prefs = await SharedPreferences.getInstance();
+    final savedIds = prefs.getStringList('favorite_route_ids') ?? [];
+    if (mounted) {
+      setState(() {
+        _isFavorite = savedIds.contains(widget.route.code);
+      });
+    }
+  }
+
+  Future<void> _toggleFavorite() async {
+    HapticFeedback.lightImpact();
+    final newState = !_isFavorite;
+    setState(() => _isFavorite = newState);
+
+    final prefs = await SharedPreferences.getInstance();
+    final savedIds = prefs.getStringList('favorite_route_ids') ?? [];
+
+    if (newState) {
+      // Add to favorites and save to offline routes
+      if (!savedIds.contains(widget.route.code)) {
+        savedIds.add(widget.route.code);
+        await prefs.setStringList('favorite_route_ids', savedIds);
+      }
+      await _saveRouteOffline();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Row(
+              children: [
+                Icon(Icons.favorite, color: Colors.white, size: 16),
+                SizedBox(width: 8),
+                Text('Route saved to offline storage!'),
+              ],
+            ),
+            backgroundColor: const Color(0xFF1E5CB3),
+            behavior: SnackBarBehavior.floating,
+            shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12)),
+            margin: const EdgeInsets.all(16),
+            duration: const Duration(seconds: 2),
+          ),
+        );
+      }
+    } else {
+      // Remove from favorites
+      savedIds.remove(widget.route.code);
+      await prefs.setStringList('favorite_route_ids', savedIds);
+
+      // Remove from offline routes
+      final offlineRoutes = prefs.getStringList('offline_routes') ?? [];
+      final updated =
+          offlineRoutes.where((s) {
+            try {
+              final decoded = jsonDecode(s) as Map<String, dynamic>;
+              return decoded['id'] != widget.route.code;
+            } catch (_) {
+              return true;
+            }
+          }).toList();
+      await prefs.setStringList('offline_routes', updated);
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text('Route removed from offline storage.'),
+            backgroundColor: Colors.black54,
+            behavior: SnackBarBehavior.floating,
+            shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12)),
+            margin: const EdgeInsets.all(16),
+            duration: const Duration(seconds: 2),
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _saveRouteOffline() async {
+    final prefs = await SharedPreferences.getInstance();
+    final offlineRoutes = prefs.getStringList('offline_routes') ?? [];
+
+    // Check if already saved
+    final alreadySaved = offlineRoutes.any((s) {
+      try {
+        final decoded = jsonDecode(s) as Map<String, dynamic>;
+        return decoded['id'] == widget.route.code;
+      } catch (_) {
+        return false;
+      }
+    });
+
+    if (alreadySaved) return;
+
+    // Create SavedRoute from CebuRoute
+    final savedRoute = SavedRoute(
+      id: widget.route.code,
+      name: '${widget.route.code} – ${widget.route.title}',
+      from: widget.route.origin,
+      to: widget.route.destination,
+      sizeMb: (widget.route.distanceKm * 0.05).clamp(0.5, 2.0),
+      vehicleType: widget.route.vehicleType,
+      vehicleColor: widget.route.vehicleColor,
+      downloadedAt: DateTime.now(),
+    );
+
+    offlineRoutes.add(jsonEncode(savedRoute.toJson()));
+    await prefs.setStringList('offline_routes', offlineRoutes);
   }
 
   @override
   void dispose() {
     _fadeController.dispose();
     super.dispose();
+  }
+
+  // ── Dual fare calculation ─────────────────────────────────────────────────
+
+  /// Traditional Jeepney fare (baseFare ₱13, ₱1.60/km after 4km)
+  double get _traditionalFare {
+    double fare = 13.00;
+    if (widget.route.vehicleType == 'Jeepney') {
+      if (widget.route.distanceKm > 4) {
+        fare += (widget.route.distanceKm - 4) * 1.60;
+      }
+    } else {
+      fare = _computedFare; // fallback for non-jeepney
+    }
+    return _applyDiscount(fare);
+  }
+
+  /// Modern Jeepney fare (baseFare ₱14, ₱1.80/km after 4km)
+  double get _modernFare {
+    double fare = 14.00;
+    if (widget.route.vehicleType == 'Jeepney' ||
+        widget.route.vehicleType == 'Modern Jeepney') {
+      if (widget.route.distanceKm > 4) {
+        fare += (widget.route.distanceKm - 4) * 1.80;
+      }
+    } else {
+      fare = _computedFare; // fallback for non-jeepney
+    }
+    return _applyDiscount(fare);
   }
 
   double get _computedFare {
@@ -44,8 +198,22 @@ class _RouteDetailPageState extends State<RouteDetailPage>
     if (widget.route.distanceKm > 4) {
       fare += (widget.route.distanceKm - 4) * ratePerKm;
     }
-    return fare;
+    return _applyDiscount(fare);
   }
+
+  double _applyDiscount(double fare) {
+    const discounts = {
+      'Student': 0.20,
+      'PWD': 0.20,
+      'Senior Citizen': 0.20,
+    };
+    final discount = discounts[_passengerType] ?? 0.0;
+    return fare * (1.0 - discount);
+  }
+
+  bool get _isJeepney =>
+      widget.route.vehicleType == 'Jeepney' ||
+      widget.route.vehicleType == 'Modern Jeepney';
 
   void _showGoToRouteModal() {
     HapticFeedback.mediumImpact();
@@ -105,8 +273,7 @@ class _RouteDetailPageState extends State<RouteDetailPage>
                                 ),
                                 const Spacer(),
                                 GestureDetector(
-                                  onTap: () => setState(
-                                      () => _isFavorite = !_isFavorite),
+                                  onTap: _toggleFavorite,
                                   child: AnimatedSwitcher(
                                     duration:
                                         const Duration(milliseconds: 300),
@@ -153,8 +320,8 @@ class _RouteDetailPageState extends State<RouteDetailPage>
                                   padding: const EdgeInsets.symmetric(
                                       horizontal: 10, vertical: 4),
                                   decoration: BoxDecoration(
-                                    color: route.vehicleColor
-                                        .withAlpha(25),
+                                    color:
+                                        route.vehicleColor.withAlpha(25),
                                     borderRadius:
                                         BorderRadius.circular(20),
                                     border: Border.all(
@@ -256,18 +423,26 @@ class _RouteDetailPageState extends State<RouteDetailPage>
                                   value: route.durationLabel,
                                 ),
                                 const SizedBox(width: 10),
+                                // Fare stat shows combined or single
                                 _StatCard(
                                   icon: Icons.payments_outlined,
                                   label: 'Fare',
-                                  value:
-                                      '₱${_computedFare.toStringAsFixed(2)}',
-                                  valueColor:
-                                      const Color(0xFFB8860B),
+                                  value: _isJeepney
+                                      ? '₱${_traditionalFare.toStringAsFixed(0)}-${_modernFare.toStringAsFixed(0)}'
+                                      : '₱${_computedFare.toStringAsFixed(2)}',
+                                  valueColor: const Color(0xFFB8860B),
                                 ),
                               ],
                             ),
 
-                            const SizedBox(height: 20),
+                            const SizedBox(height: 16),
+
+                            // ── Dual Fare Widget (Jeepney only) ────────
+                            if (_isJeepney) _buildDualFareWidget(),
+
+                            if (!_isJeepney) const SizedBox(height: 4),
+
+                            const SizedBox(height: 16),
 
                             // ── Description ────────────────────────────
                             const Text(
@@ -415,6 +590,154 @@ class _RouteDetailPageState extends State<RouteDetailPage>
     );
   }
 
+  // ── Dual Fare Widget ──────────────────────────────────────────────────────
+  Widget _buildDualFareWidget() {
+    final hasDiscount = _passengerType != 'Regular';
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: hasDiscount ? Colors.green.shade50 : const Color(0xFFFFF9C4),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: hasDiscount ? Colors.green.shade200 : Colors.amber.shade300,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                hasDiscount ? Icons.discount_outlined : Icons.payments_outlined,
+                size: 14,
+                color: hasDiscount
+                    ? Colors.green.shade700
+                    : const Color(0xFFB8860B),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                hasDiscount
+                    ? 'ESTIMATED FARE (20% Discount Applied)'
+                    : 'ESTIMATED FARE',
+                style: TextStyle(
+                  fontSize: 10,
+                  fontWeight: FontWeight.bold,
+                  color: hasDiscount
+                      ? Colors.green.shade700
+                      : Colors.black45,
+                  letterSpacing: 0.8,
+                ),
+              ),
+              if (hasDiscount) ...[
+                const Spacer(),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: Colors.green.shade100,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Text(
+                    '$_passengerType',
+                    style: TextStyle(
+                      fontSize: 9,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.green.shade700,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              // Traditional Jeepney Fare
+              Expanded(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 12, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: Colors.amber.shade200),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Traditional',
+                        style: TextStyle(
+                            fontSize: 10,
+                            color: Colors.black45,
+                            fontWeight: FontWeight.w500),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '₱${_traditionalFare.toStringAsFixed(2)}',
+                        style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.bold,
+                          color: hasDiscount
+                              ? Colors.green.shade700
+                              : const Color(0xFFB8860B),
+                        ),
+                      ),
+                      const Text(
+                        'PUJ / Old Jeepney',
+                        style: TextStyle(fontSize: 9, color: Colors.black38),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              // Modern Jeepney Fare
+              Expanded(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 12, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: const Color(0xFF1E5CB3).withAlpha(80)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Modern',
+                        style: TextStyle(
+                            fontSize: 10,
+                            color: Colors.black45,
+                            fontWeight: FontWeight.w500),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '₱${_modernFare.toStringAsFixed(2)}',
+                        style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.bold,
+                          color: hasDiscount
+                              ? Colors.green.shade700
+                              : const Color(0xFF1E5CB3),
+                        ),
+                      ),
+                      const Text(
+                        'Modern Jeepney',
+                        style: TextStyle(fontSize: 9, color: Colors.black38),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildStopsTimeline(List<RouteStop> stops) {
     return Container(
       padding: const EdgeInsets.all(16),
@@ -451,8 +774,7 @@ class _RouteDetailPageState extends State<RouteDetailPage>
                                 : Colors.amber.shade300,
                         shape: BoxShape.circle,
                         border: (isFirst || isLast)
-                            ? Border.all(
-                                color: Colors.white, width: 2)
+                            ? Border.all(color: Colors.white, width: 2)
                             : null,
                         boxShadow: (isFirst || isLast)
                             ? [
@@ -528,8 +850,6 @@ class _GoogleMapPreviewState extends State<_GoogleMapPreview> {
   GoogleMapController? _mapController;
   final Set<Marker> _markers = {};
   final Set<Polyline> _polylines = {};
-
-  // Map is NOT loaded until user taps the placeholder
   bool _mapLoaded = false;
 
   void _buildMarkersAndPolylines() {
@@ -660,8 +980,7 @@ class _GoogleMapPreviewState extends State<_GoogleMapPreview> {
                           borderRadius: BorderRadius.circular(20),
                           boxShadow: [
                             BoxShadow(
-                              color: const Color(0xFF1E5CB3)
-                                  .withAlpha(102),
+                              color: const Color(0xFF1E5CB3).withAlpha(102),
                               blurRadius: 8,
                             ),
                           ],
@@ -686,7 +1005,6 @@ class _GoogleMapPreviewState extends State<_GoogleMapPreview> {
                     ),
                   ],
                 )
-              // ── Placeholder before map loads ──────────────────────
               : Container(
                   color: const Color(0xFFF0F4FF),
                   child: Column(
@@ -699,8 +1017,7 @@ class _GoogleMapPreviewState extends State<_GoogleMapPreview> {
                           shape: BoxShape.circle,
                         ),
                         child: const Icon(Icons.map_outlined,
-                            size: 36,
-                            color: Color(0xFF1E5CB3)),
+                            size: 36, color: Color(0xFF1E5CB3)),
                       ),
                       const SizedBox(height: 10),
                       const Text(
@@ -714,8 +1031,8 @@ class _GoogleMapPreviewState extends State<_GoogleMapPreview> {
                       const SizedBox(height: 4),
                       const Text(
                         'Saves memory on your device',
-                        style: TextStyle(
-                            fontSize: 11, color: Colors.black38),
+                        style:
+                            TextStyle(fontSize: 11, color: Colors.black38),
                       ),
                     ],
                   ),
@@ -765,7 +1082,7 @@ class _StatCard extends StatelessWidget {
             Text(
               value,
               style: TextStyle(
-                fontSize: 14,
+                fontSize: 13,
                 fontWeight: FontWeight.bold,
                 color: valueColor ?? Colors.black87,
               ),
@@ -837,7 +1154,6 @@ class _GoToRouteModal extends StatelessWidget {
                 ),
                 child: Column(
                   children: [
-                    // Static route preview — no GoogleMap in modal
                     Container(
                       height: 130,
                       decoration: BoxDecoration(
@@ -850,8 +1166,7 @@ class _GoToRouteModal extends StatelessWidget {
                           children: [
                             Icon(Icons.route,
                                 size: 32,
-                                color: const Color(0xFF1E5CB3)
-                                    .withAlpha(120)),
+                                color: const Color(0xFF1E5CB3).withAlpha(120)),
                             const SizedBox(height: 6),
                             Text(
                               '${route.stops.first.name} → ${route.stops.last.name}',
@@ -910,8 +1225,7 @@ class _GoToRouteModal extends StatelessWidget {
                         _ModalStat(Icons.straighten,
                             '${route.distanceKm.toStringAsFixed(1)} km'),
                         const SizedBox(width: 16),
-                        _ModalStat(
-                            Icons.directions_bus, route.vehicleType),
+                        _ModalStat(Icons.directions_bus, route.vehicleType),
                       ],
                     ),
                   ],
@@ -924,8 +1238,7 @@ class _GoToRouteModal extends StatelessWidget {
                     child: OutlinedButton(
                       onPressed: () => Navigator.pop(context),
                       style: OutlinedButton.styleFrom(
-                        padding:
-                            const EdgeInsets.symmetric(vertical: 14),
+                        padding: const EdgeInsets.symmetric(vertical: 14),
                         side: BorderSide(color: Colors.amber.shade300),
                         shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(30)),
@@ -948,13 +1261,11 @@ class _GoToRouteModal extends StatelessWidget {
                         Navigator.push(
                           context,
                           MaterialPageRoute(
-                            builder: (_) =>
-                                NavigationScreen(route: route),
+                            builder: (_) => NavigationScreen(route: route),
                           ),
                         );
                       },
-                      icon: const Icon(Icons.navigation_rounded,
-                          size: 18),
+                      icon: const Icon(Icons.navigation_rounded, size: 18),
                       label: const Text(
                         'Start Navigation',
                         style: TextStyle(
@@ -965,8 +1276,7 @@ class _GoToRouteModal extends StatelessWidget {
                       style: ElevatedButton.styleFrom(
                         backgroundColor: const Color(0xFF1E5CB3),
                         foregroundColor: Colors.white,
-                        padding:
-                            const EdgeInsets.symmetric(vertical: 14),
+                        padding: const EdgeInsets.symmetric(vertical: 14),
                         shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(30)),
                       ),
@@ -1288,8 +1598,7 @@ class _NavigationScreenState extends State<NavigationScreen> {
                               padding: const EdgeInsets.symmetric(
                                   horizontal: 8, vertical: 3),
                               decoration: BoxDecoration(
-                                color:
-                                    route.vehicleColor.withAlpha(38),
+                                color: route.vehicleColor.withAlpha(38),
                                 borderRadius:
                                     BorderRadius.circular(10),
                               ),
@@ -1353,8 +1662,8 @@ class _NavigationScreenState extends State<NavigationScreen> {
                         children: [
                           const Text(
                             'Next Stop',
-                            style: TextStyle(
-                                color: Colors.white70, fontSize: 11),
+                            style:
+                                TextStyle(color: Colors.white70, fontSize: 11),
                           ),
                           Text(
                             nextStop.name,
@@ -1412,7 +1721,6 @@ class _NavigationScreenState extends State<NavigationScreen> {
                   ),
                   const SizedBox(height: 16),
 
-                  // Stats
                   Row(
                     children: [
                       Expanded(
@@ -1549,8 +1857,8 @@ class _NavigationScreenState extends State<NavigationScreen> {
                         decoration: BoxDecoration(
                           color: Colors.white,
                           shape: BoxShape.circle,
-                          border: Border.all(
-                              color: Colors.amber.shade200),
+                          border:
+                              Border.all(color: Colors.amber.shade200),
                         ),
                         child: IconButton(
                           icon: const Icon(Icons.my_location,
@@ -1657,8 +1965,6 @@ class _NavigationScreenState extends State<NavigationScreen> {
   }
 }
 
-// ── Nav Stat ──────────────────────────────────────────────────────────────────
-
 class _NavStat extends StatelessWidget {
   final IconData icon;
   final String label;
@@ -1678,8 +1984,7 @@ class _NavStat extends StatelessWidget {
                 fontWeight: FontWeight.bold,
                 color: Colors.black87)),
         Text(label,
-            style:
-                const TextStyle(fontSize: 10, color: Colors.black38)),
+            style: const TextStyle(fontSize: 10, color: Colors.black38)),
       ],
     );
   }

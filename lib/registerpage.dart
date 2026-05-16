@@ -52,18 +52,15 @@ class _CreateAccountPageState extends State<CreateAccountPage> {
       return;
     }
     if (password.length < 8) {
-      setState(() =>
-          _errorMessage = 'Password must be at least 8 characters.');
+      setState(() => _errorMessage = 'Password must be at least 8 characters.');
       return;
     }
     if (!RegExp(r'(?=.*[A-Z])').hasMatch(password)) {
-      setState(() =>
-          _errorMessage = 'Password must contain at least one uppercase letter.');
+      setState(() => _errorMessage = 'Password must contain at least one uppercase letter.');
       return;
     }
     if (!RegExp(r'(?=.*[0-9])').hasMatch(password)) {
-      setState(
-          () => _errorMessage = 'Password must contain at least one number.');
+      setState(() => _errorMessage = 'Password must contain at least one number.');
       return;
     }
     if (password != confirm) {
@@ -77,12 +74,49 @@ class _CreateAccountPageState extends State<CreateAccountPage> {
           .createUserWithEmailAndPassword(email: email, password: password);
       await cred.user?.updateDisplayName(name);
 
+            // Send verification email
+      await cred.user?.sendEmailVerification();
+
       // Save first name to SharedPreferences for profile display
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('user_name', name.split(' ').first);
 
-      if (mounted) Navigator.pushNamedAndRemoveUntil(
-          context, '/login', (r) => false);
+      // Sign out until they verify
+      await FirebaseAuth.instance.signOut();
+
+      if (mounted) {
+        showDialog(
+          context: context,
+          barrierDismissible: false,
+          builder: (_) => AlertDialog(
+            backgroundColor: const Color(0xFFFFFDE7),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+            title: const Text('Verify Your Email',
+                style: TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF1E5CB3))),
+            content: Text(
+              'A verification link has been sent to $email. Please check your inbox (and spam folder) before signing in.',
+              style: const TextStyle(color: Colors.black54, fontSize: 13),
+            ),
+            actions: [
+              ElevatedButton(
+                onPressed: () {
+                  Navigator.pop(context);
+                  Navigator.pushNamedAndRemoveUntil(
+                      context, '/login', (r) => false);
+                },
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF1E5CB3),
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(20)),
+                ),
+                child: const Text('Go to Login',
+                    style: TextStyle(fontWeight: FontWeight.bold)),
+              ),
+            ],
+          ),
+        );
+      }
     } on FirebaseAuthException catch (e) {
       setState(() {
         switch (e.code) {
@@ -92,6 +126,12 @@ class _CreateAccountPageState extends State<CreateAccountPage> {
           case 'weak-password':
             _errorMessage = 'Password is too weak.';
             break;
+          case 'invalid-email':
+            _errorMessage = 'Invalid email address format.';
+            break;
+          case 'network-request-failed':
+            _errorMessage = 'Network error. Check your connection.';
+            break;
           default:
             _errorMessage = 'Registration failed. Please try again.';
         }
@@ -99,6 +139,58 @@ class _CreateAccountPageState extends State<CreateAccountPage> {
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
+  }
+
+  void _showVerificationSentDialog(String email) {
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => AlertDialog(
+        backgroundColor: const Color(0xFFFFFDE7),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: const Text(
+          'Verify Your Email',
+          style: TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF1E5CB3)),
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'A verification link has been sent to:',
+              style: const TextStyle(color: Colors.black54, fontSize: 13),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              email,
+              style: const TextStyle(
+                  color: Colors.black87, fontWeight: FontWeight.bold, fontSize: 13),
+            ),
+            const SizedBox(height: 12),
+            const Text(
+              'Please verify your email before signing in. Check your spam folder if you don\'t see it.',
+              style: TextStyle(color: Colors.black54, fontSize: 12),
+            ),
+          ],
+        ),
+        actions: [
+          ElevatedButton(
+            onPressed: () {
+              Navigator.pop(context);
+              Navigator.pushNamedAndRemoveUntil(
+                  context, '/login', (r) => false);
+            },
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF1E5CB3),
+              foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(20)),
+            ),
+            child: const Text('Go to Login', style: TextStyle(fontWeight: FontWeight.bold)),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -120,12 +212,10 @@ class _CreateAccountPageState extends State<CreateAccountPage> {
                 child: const Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(Icons.arrow_back,
-                        color: Color(0xFF1E5CB3), size: 18),
+                    Icon(Icons.arrow_back, color: Color(0xFF1E5CB3), size: 18),
                     SizedBox(width: 4),
                     Text("Back",
-                        style: TextStyle(
-                            color: Color(0xFF1E5CB3), fontSize: 14)),
+                        style: TextStyle(color: Color(0xFF1E5CB3), fontSize: 14)),
                   ],
                 ),
               ),
@@ -150,21 +240,16 @@ class _CreateAccountPageState extends State<CreateAccountPage> {
                       isActive: false,
                       onTap: () => Navigator.pop(context)),
                   const SizedBox(width: 24),
-                  _TabItem(
-                      label: "Create account",
-                      isActive: true,
-                      onTap: () {}),
+                  _TabItem(label: "Create account", isActive: true, onTap: () {}),
                 ],
               ),
 
               const SizedBox(height: 28),
 
-              // Error message
               if (_errorMessage != null)
                 Container(
                   margin: const EdgeInsets.only(bottom: 16),
-                  padding: const EdgeInsets.symmetric(
-                      horizontal: 12, vertical: 10),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                   decoration: BoxDecoration(
                     color: Colors.red.shade50,
                     borderRadius: BorderRadius.circular(10),
@@ -172,14 +257,11 @@ class _CreateAccountPageState extends State<CreateAccountPage> {
                   ),
                   child: Row(
                     children: [
-                      Icon(Icons.error_outline,
-                          color: Colors.red.shade400, size: 16),
+                      Icon(Icons.error_outline, color: Colors.red.shade400, size: 16),
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(_errorMessage!,
-                            style: TextStyle(
-                                fontSize: 12,
-                                color: Colors.red.shade700)),
+                            style: TextStyle(fontSize: 12, color: Colors.red.shade700)),
                       ),
                     ],
                   ),
@@ -206,7 +288,6 @@ class _CreateAccountPageState extends State<CreateAccountPage> {
 
               _FieldLabel("PASSWORD"),
               const SizedBox(height: 4),
-              // Password hints
               Text(
                 'Min. 8 characters, one uppercase letter, one number',
                 style: TextStyle(fontSize: 11, color: Colors.brown.shade400),
@@ -216,8 +297,8 @@ class _CreateAccountPageState extends State<CreateAccountPage> {
                   controller: _passwordController,
                   hint: "Min. 8 characters",
                   obscure: _obscurePassword,
-                  onToggle: () => setState(
-                      () => _obscurePassword = !_obscurePassword)),
+                  onToggle: () =>
+                      setState(() => _obscurePassword = !_obscurePassword)),
 
               const SizedBox(height: 20),
 
@@ -227,11 +308,10 @@ class _CreateAccountPageState extends State<CreateAccountPage> {
                   controller: _confirmController,
                   hint: "Repeat password",
                   obscure: _obscureConfirm,
-                  onToggle: () => setState(
-                      () => _obscureConfirm = !_obscureConfirm),
+                  onToggle: () =>
+                      setState(() => _obscureConfirm = !_obscureConfirm),
                   hasError: !passwordsMatch),
 
-              // Password mismatch warning
               if (!passwordsMatch)
                 Padding(
                   padding: const EdgeInsets.only(top: 6),
@@ -268,8 +348,7 @@ class _CreateAccountPageState extends State<CreateAccountPage> {
                               color: Colors.white, strokeWidth: 2))
                       : const Text("Create Account",
                           style: TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.bold)),
+                              fontSize: 16, fontWeight: FontWeight.bold)),
                 ),
               ),
 
@@ -279,8 +358,7 @@ class _CreateAccountPageState extends State<CreateAccountPage> {
                 child: RichText(
                   text: TextSpan(
                     text: "Already have one? ",
-                    style: const TextStyle(
-                        color: Colors.black54, fontSize: 13),
+                    style: const TextStyle(color: Colors.black54, fontSize: 13),
                     children: [
                       WidgetSpan(
                         child: GestureDetector(
@@ -357,14 +435,11 @@ class _CreateAccountPageState extends State<CreateAccountPage> {
       decoration: InputDecoration(
         hintText: hint,
         hintStyle: const TextStyle(color: Colors.black38),
-        prefixIcon:
-            const Icon(Icons.lock_outline, color: Colors.brown),
+        prefixIcon: const Icon(Icons.lock_outline, color: Colors.brown),
         suffixIcon: GestureDetector(
           onTap: onToggle,
           child: Icon(
-            obscure
-                ? Icons.visibility_off_outlined
-                : Icons.visibility_outlined,
+            obscure ? Icons.visibility_off_outlined : Icons.visibility_outlined,
             color: Colors.brown,
           ),
         ),
@@ -374,21 +449,15 @@ class _CreateAccountPageState extends State<CreateAccountPage> {
         border: OutlineInputBorder(
             borderRadius: BorderRadius.circular(10),
             borderSide: BorderSide(
-                color: hasError
-                    ? Colors.red.shade300
-                    : Colors.brown.shade200)),
+                color: hasError ? Colors.red.shade300 : Colors.brown.shade200)),
         enabledBorder: OutlineInputBorder(
             borderRadius: BorderRadius.circular(10),
             borderSide: BorderSide(
-                color: hasError
-                    ? Colors.red.shade300
-                    : Colors.brown.shade200)),
+                color: hasError ? Colors.red.shade300 : Colors.brown.shade200)),
         focusedBorder: OutlineInputBorder(
             borderRadius: BorderRadius.circular(10),
             borderSide: BorderSide(
-                color: hasError
-                    ? Colors.red
-                    : const Color(0xFF1E5CB3))),
+                color: hasError ? Colors.red : const Color(0xFF1E5CB3))),
       ),
     );
   }
@@ -399,10 +468,7 @@ class _TabItem extends StatelessWidget {
   final bool isActive;
   final VoidCallback onTap;
 
-  const _TabItem(
-      {required this.label,
-      required this.isActive,
-      required this.onTap});
+  const _TabItem({required this.label, required this.isActive, required this.onTap});
 
   @override
   Widget build(BuildContext context) {
@@ -413,12 +479,10 @@ class _TabItem extends StatelessWidget {
           Text(label,
               style: TextStyle(
                   fontSize: 14,
-                  fontWeight:
-                      isActive ? FontWeight.bold : FontWeight.normal,
+                  fontWeight: isActive ? FontWeight.bold : FontWeight.normal,
                   color: isActive ? Colors.brown : Colors.black45)),
           const SizedBox(height: 4),
-          if (isActive)
-            Container(height: 2, width: 60, color: Colors.brown),
+          if (isActive) Container(height: 2, width: 60, color: Colors.brown),
         ],
       ),
     );

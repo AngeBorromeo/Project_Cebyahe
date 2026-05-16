@@ -22,6 +22,11 @@ class _HomePageState extends State<HomePage> {
   final String _trafficMessage =
       'Heavy traffic near Carbon Market - expect delays!';
 
+  // ── Dropdown state ─────────────────────────────────────────────────────────
+  bool _isDropdownOpen = false;
+  final LayerLink _dropdownLayerLink = LayerLink();
+  OverlayEntry? _dropdownOverlay;
+
   final List<String> _vehicleOptions = [
     'VEHICLE',
     'Jeepney',
@@ -44,18 +49,32 @@ class _HomePageState extends State<HomePage> {
         .toList();
   }
 
+  /// Returns the minimum distance from [pos] to ANY stop on the route
+  /// (not just the first stop). This gives accurate "nearby" sorting.
+  double _minDistanceToRoute(Position pos, CebuRoute route) {
+    double minDist = double.infinity;
+    for (final stop in route.stops) {
+      final d = Geolocator.distanceBetween(
+          pos.latitude, pos.longitude, stop.lat, stop.lng);
+      if (d < minDist) minDist = d;
+    }
+    return minDist;
+  }
+
   List<CebuRoute> get _nearbyRoutes {
     if (_currentPosition == null) return _filteredRoutes;
     final pos = _currentPosition!;
-    final sorted = List<CebuRoute>.from(_filteredRoutes);
-    sorted.sort((a, b) {
-      final distA = _distanceTo(pos.latitude, pos.longitude,
-          a.stops.first.lat, a.stops.first.lng);
-      final distB = _distanceTo(pos.latitude, pos.longitude,
-          b.stops.first.lat, b.stops.first.lng);
-      return distA.compareTo(distB);
-    });
-    return sorted;
+    // From ALL routes (not just filtered) find those with any stop within 1 km
+    final pool = _selectedVehicle == 'VEHICLE'
+        ? cebuRoutes
+        : cebuRoutes.where((r) => r.vehicleType == _selectedVehicle);
+
+    final nearby = pool
+        .where((r) => _minDistanceToRoute(pos, r) <= 5000)
+        .toList();
+    nearby.sort((a, b) => _minDistanceToRoute(pos, a)
+        .compareTo(_minDistanceToRoute(pos, b)));
+    return nearby.isEmpty ? _filteredRoutes : nearby.take(5).toList();
   }
 
   double _distanceTo(
@@ -64,6 +83,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _getCurrentLocation() async {
+    if (!mounted) return;
     setState(() => _isLocating = true);
     try {
       LocationPermission permission =
@@ -72,99 +92,138 @@ class _HomePageState extends State<HomePage> {
         permission = await Geolocator.requestPermission();
       }
       if (permission == LocationPermission.deniedForever) {
-        setState(() => _isLocating = false);
+        if (mounted) setState(() => _isLocating = false);
         return;
       }
-      // Use medium accuracy — less CPU/battery on low-end devices
       final position = await Geolocator.getCurrentPosition(
           desiredAccuracy: LocationAccuracy.medium);
+      if (!mounted) return;
       setState(() {
         _currentPosition = position;
         _isLocating = false;
         final distToCarbon = _distanceTo(position.latitude,
-            position.longitude, 10.2910, 123.9000);
+            position.longitude, 10.2909, 123.8998);
         _showTrafficAlert = distToCarbon < 5000;
       });
     } catch (e) {
-      setState(() => _isLocating = false);
+      if (mounted) setState(() => _isLocating = false);
     }
   }
 
   @override
   void initState() {
     super.initState();
-    // Delay GPS by 2 seconds so the home page renders first
-    Future.delayed(
-        const Duration(seconds: 2), _getCurrentLocation);
+    Future.delayed(const Duration(seconds: 2), _getCurrentLocation);
   }
 
-  void _showVehicleDropdown(BuildContext context) {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: Colors.white,
-      shape: const RoundedRectangleBorder(
-        borderRadius:
-            BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (_) => StatefulBuilder(
-        builder: (context, setModalState) => Column(
-          mainAxisSize: MainAxisSize.min,
+  @override
+  void dispose() {
+    _closeDropdown();
+    super.dispose();
+  }
+
+  // ── Inline dropdown (replaces bottom sheet) ────────────────────────────────
+
+  void _toggleDropdown() {
+    if (_isDropdownOpen) {
+      _closeDropdown();
+    } else {
+      _openDropdown();
+    }
+  }
+
+  void _openDropdown() {
+    _dropdownOverlay = OverlayEntry(
+      builder: (context) => GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onTap: _closeDropdown,
+        child: Stack(
           children: [
-            const SizedBox(height: 12),
-            Container(
-              width: 40,
-              height: 4,
-              decoration: BoxDecoration(
-                color: Colors.grey.shade300,
-                borderRadius: BorderRadius.circular(2),
+            CompositedTransformFollower(
+              link: _dropdownLayerLink,
+              showWhenUnlinked: false,
+              offset: const Offset(0, 52),
+              child: Material(
+                color: Colors.transparent,
+                child: Container(
+                  width: MediaQuery.of(context).size.width - 40,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFFE57F),
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: Colors.amber.shade300),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withAlpha(25),
+                        blurRadius: 8,
+                        offset: const Offset(0, 4),
+                      ),
+                    ],
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: _vehicleOptions.map((option) {
+                      final isSelected = _selectedVehicle == option;
+                      return GestureDetector(
+                        onTap: () {
+                          setState(() {
+                            _selectedVehicle = option;
+                            _selectedRouteCode = null;
+                          });
+                          _closeDropdown();
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 20, vertical: 14),
+                          decoration: BoxDecoration(
+                            color: isSelected
+                                ? Colors.amber.shade200
+                                : Colors.transparent,
+                            borderRadius: BorderRadius.circular(16),
+                          ),
+                          child: Row(
+                            children: [
+                              Text(
+                                option,
+                                style: TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: isSelected
+                                      ? FontWeight.bold
+                                      : FontWeight.normal,
+                                  color: isSelected
+                                      ? const Color(0xFFB8860B)
+                                      : Colors.black87,
+                                  letterSpacing: 0.8,
+                                ),
+                              ),
+                              const Spacer(),
+                              if (isSelected)
+                                const Icon(Icons.check_rounded,
+                                    color: Color(0xFFB8860B), size: 18),
+                            ],
+                          ),
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                ),
               ),
             ),
-            const SizedBox(height: 8),
-            const Text('Select Vehicle Type',
-                style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold,
-                    color: Colors.black87)),
-            const SizedBox(height: 8),
-            ..._vehicleOptions.map((option) => ListTile(
-                  leading: Icon(
-                    option == 'Jeepney'
-                        ? Icons.directions_bus
-                        : option == 'Ceres Bus'
-                            ? Icons.directions_bus_filled
-                            : option == 'V-Hire'
-                                ? Icons.airport_shuttle
-                                : Icons.commute,
-                    color: _selectedVehicle == option
-                        ? const Color(0xFFB8860B)
-                        : Colors.black38,
-                  ),
-                  title: Text(option,
-                      style: TextStyle(
-                          fontWeight: _selectedVehicle == option
-                              ? FontWeight.bold
-                              : FontWeight.normal,
-                          color: _selectedVehicle == option
-                              ? const Color(0xFFB8860B)
-                              : Colors.black87)),
-                  trailing: _selectedVehicle == option
-                      ? const Icon(Icons.check,
-                          color: Color(0xFFB8860B))
-                      : null,
-                  onTap: () {
-                    setState(() {
-                      _selectedVehicle = option;
-                      _selectedRouteCode = null;
-                    });
-                    Navigator.pop(context);
-                  },
-                )),
-            const SizedBox(height: 16),
           ],
         ),
       ),
     );
+
+    Overlay.of(context).insert(_dropdownOverlay!);
+    setState(() => _isDropdownOpen = true);
   }
+
+  void _closeDropdown() {
+    _dropdownOverlay?.remove();
+    _dropdownOverlay = null;
+    if (mounted) setState(() => _isDropdownOpen = false);
+  }
+
+  // ── Route selection ────────────────────────────────────────────────────────
 
   void _onRouteSelected(String code) {
     HapticFeedback.lightImpact();
@@ -265,34 +324,41 @@ class _HomePageState extends State<HomePage> {
                     const SizedBox(height: 16),
 
                     // Vehicle Dropdown Button
-                    GestureDetector(
-                      onTap: () =>
-                          _showVehicleDropdown(context),
-                      child: Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 20, vertical: 14),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFFFE57F),
-                          borderRadius:
-                              BorderRadius.circular(30),
-                        ),
-                        child: Row(
-                          mainAxisAlignment:
-                              MainAxisAlignment.spaceBetween,
-                          children: [
-                            Text(_selectedVehicle,
-                                style: const TextStyle(
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.bold,
+                    CompositedTransformTarget(
+                      link: _dropdownLayerLink,
+                      child: GestureDetector(
+                        onTap: _toggleDropdown,
+                        child: Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 20, vertical: 14),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFFFE57F),
+                            borderRadius:
+                                BorderRadius.circular(30),
+                          ),
+                          child: Row(
+                            mainAxisAlignment:
+                                MainAxisAlignment.spaceBetween,
+                            children: [
+                              Text(_selectedVehicle,
+                                  style: const TextStyle(
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.bold,
+                                      color: Color(0xFFB8860B),
+                                      letterSpacing: 1.2)),
+                              AnimatedRotation(
+                                turns: _isDropdownOpen ? 0.5 : 0.0,
+                                duration: const Duration(
+                                    milliseconds: 200),
+                                child: const Icon(
+                                    Icons
+                                        .keyboard_arrow_down_rounded,
                                     color: Color(0xFFB8860B),
-                                    letterSpacing: 1.2)),
-                            const Icon(
-                                Icons
-                                    .keyboard_arrow_down_rounded,
-                                color: Color(0xFFB8860B),
-                                size: 28),
-                          ],
+                                    size: 28),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                     ),
@@ -515,6 +581,41 @@ class _RouteCard extends StatelessWidget {
     }
   }
 
+  bool get _isJeepney =>
+      route.vehicleType == 'Jeepney' ||
+      route.vehicleType == 'Modern Jeepney';
+
+  /// Traditional jeepney: ₱13 base, ₱1.60/km after 4 km
+  double get _traditionalFare {
+    double fare = 13.00;
+    if (route.distanceKm > 4) {
+      fare += (route.distanceKm - 4) * 1.60;
+    }
+    return fare;
+  }
+
+  /// Modern jeepney: ₱14 base, ₱1.80/km after 4 km
+  double get _modernFare {
+    double fare = 14.00;
+    if (route.distanceKm > 4) {
+      fare += (route.distanceKm - 4) * 1.80;
+    }
+    return fare;
+  }
+
+  double _computeFare(CebuRoute route) {
+    double ratePerKm = route.vehicleType == 'Ceres Bus'
+        ? 2.20
+        : route.vehicleType == 'V-Hire'
+            ? 1.50
+            : 1.80;
+    double fare = route.baseFare;
+    if (route.distanceKm > 4) {
+      fare += (route.distanceKm - 4) * ratePerKm;
+    }
+    return fare;
+  }
+
   @override
   Widget build(BuildContext context) {
     return GestureDetector(
@@ -583,7 +684,6 @@ class _RouteCard extends StatelessWidget {
                           color: _vehicleColor)),
                 ),
                 const Spacer(),
-                // Plain conditional — no AnimatedOpacity
                 if (isSelected)
                   Container(
                     padding: const EdgeInsets.all(4),
@@ -612,51 +712,96 @@ class _RouteCard extends StatelessWidget {
 
             const SizedBox(height: 12),
 
-            Container(
-              padding: const EdgeInsets.symmetric(
-                  horizontal: 12, vertical: 8),
-              decoration: BoxDecoration(
-                color: const Color(0xFFFFF9C4),
-                borderRadius: BorderRadius.circular(10),
-                border:
-                    Border.all(color: Colors.amber.shade200),
+            // ── Dual fare for jeepney, single for others ──────────────
+            if (_isJeepney)
+              Container(
+                padding: const EdgeInsets.symmetric(
+                    horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFFF9C4),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: Colors.amber.shade200),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.payments_outlined,
+                        size: 16, color: Color(0xFFB8860B)),
+                    const SizedBox(width: 8),
+                    // Traditional
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text('Traditional',
+                            style: TextStyle(
+                                fontSize: 9, color: Colors.black38)),
+                        Text(
+                            '₱${_traditionalFare.toStringAsFixed(0)}',
+                            style: const TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.bold,
+                                color: Color(0xFFB8860B))),
+                      ],
+                    ),
+                    Container(
+                      margin: const EdgeInsets.symmetric(horizontal: 8),
+                      width: 1,
+                      height: 28,
+                      color: Colors.amber.shade200,
+                    ),
+                    // Modern
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text('Modern',
+                            style: TextStyle(
+                                fontSize: 9, color: Colors.black38)),
+                        Text(
+                            '₱${_modernFare.toStringAsFixed(0)}',
+                            style: const TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.bold,
+                                color: Color(0xFF1E5CB3))),
+                      ],
+                    ),
+                    const SizedBox(width: 4),
+                    const Text('est. fare',
+                        style: TextStyle(
+                            fontSize: 9, color: Colors.black38)),
+                  ],
+                ),
+              )
+            else
+              Container(
+                padding: const EdgeInsets.symmetric(
+                    horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFFF9C4),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: Colors.amber.shade200),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.payments_outlined,
+                        size: 16, color: Color(0xFFB8860B)),
+                    const SizedBox(width: 8),
+                    Text(
+                        '₱${_computeFare(route).toStringAsFixed(2)}',
+                        style: const TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.bold,
+                            color: Color(0xFFB8860B))),
+                    const SizedBox(width: 4),
+                    const Text('estimated fare',
+                        style: TextStyle(
+                            fontSize: 10,
+                            color: Colors.black38)),
+                  ],
+                ),
               ),
-              child: Row(
-                children: [
-                  const Icon(Icons.payments_outlined,
-                      size: 16, color: Color(0xFFB8860B)),
-                  const SizedBox(width: 8),
-                  Text(
-                      '₱${_computeFare(route).toStringAsFixed(2)}',
-                      style: const TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.bold,
-                          color: Color(0xFFB8860B))),
-                  const SizedBox(width: 4),
-                  const Text('estimated fare',
-                      style: TextStyle(
-                          fontSize: 10,
-                          color: Colors.black38)),
-                ],
-              ),
-            ),
           ],
         ),
       ),
     );
-  }
-
-  double _computeFare(CebuRoute route) {
-    double ratePerKm = route.vehicleType == 'Ceres Bus'
-        ? 2.20
-        : route.vehicleType == 'V-Hire'
-            ? 1.50
-            : 1.80;
-    double fare = route.baseFare;
-    if (route.distanceKm > 4) {
-      fare += (route.distanceKm - 4) * ratePerKm;
-    }
-    return fare;
   }
 
   Widget _buildStopDots(List<RouteStop> stops) {

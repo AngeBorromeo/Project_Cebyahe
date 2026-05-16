@@ -16,30 +16,34 @@ class _LoginPageState extends State<LoginPage> {
   final TextEditingController _passwordController = TextEditingController();
   String? _errorMessage;
 
-  // Single shared GoogleSignIn instance — avoids stuck auth states
-  static final _googleSignIn = GoogleSignIn(
-    scopes: ['email', 'profile'],
-  );
+  // Instance-level (NOT static) — static GoogleSignIn causes auth state
+  // callbacks that fire every ~30 seconds and crash a disposed widget.
+  late final GoogleSignIn _googleSignIn;
+
+  @override
+  void initState() {
+    super.initState();
+    _googleSignIn = GoogleSignIn(scopes: ['email', 'profile']);
+  }
 
   @override
   void dispose() {
     _emailController.dispose();
     _passwordController.dispose();
+    // Do NOT await signOut here — causes setState-after-dispose
     super.dispose();
   }
 
-  bool _isValidEmail(String email) {
-    return RegExp(r'^[\w-\.]+@([\w-]+\.)+[\w-]{2,4}$').hasMatch(email);
-  }
+  bool _isValidEmail(String email) =>
+      RegExp(r'^[\w-\.]+@([\w-]+\.)+[\w-]{2,4}$').hasMatch(email);
 
   Future<void> _signIn() async {
-    setState(() {
-      _errorMessage = null;
-    });
+    if (!mounted) return;
 
     final email = _emailController.text.trim();
-    final password = _passwordController.text.trim();
+    final password = _passwordController.text;
 
+    // Client-side validation first — no network needed
     if (email.isEmpty) {
       setState(() => _errorMessage = 'Please enter your email.');
       return;
@@ -53,12 +57,14 @@ class _LoginPageState extends State<LoginPage> {
       return;
     }
     if (password.length < 6) {
-      setState(
-          () => _errorMessage = 'Password must be at least 6 characters.');
+      setState(() => _errorMessage = 'Password must be at least 6 characters.');
       return;
     }
 
-    setState(() => _isLoading = true);
+    setState(() {
+      _errorMessage = null;
+      _isLoading = true;
+    });
 
     try {
       await FirebaseAuth.instance.signInWithEmailAndPassword(
@@ -69,6 +75,7 @@ class _LoginPageState extends State<LoginPage> {
         Navigator.pushNamedAndRemoveUntil(context, '/intro1', (r) => false);
       }
     } on FirebaseAuthException catch (e) {
+      if (!mounted) return;
       setState(() {
         switch (e.code) {
           case 'user-not-found':
@@ -86,18 +93,26 @@ class _LoginPageState extends State<LoginPage> {
           case 'invalid-credential':
             _errorMessage = 'Invalid email or password. Please try again.';
             break;
+          case 'too-many-requests':
+            _errorMessage = 'Too many attempts. Please try again later.';
+            break;
+          case 'network-request-failed':
+            _errorMessage = 'Network error. Check your connection.';
+            break;
           default:
             _errorMessage = 'Sign in failed. Please try again.';
         }
       });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _errorMessage = 'Sign in failed. Please try again.');
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
   }
 
   Future<void> _signInWithGoogle() async {
-    // Dismiss any previous stuck session first
-    await _googleSignIn.signOut();
+    if (!mounted) return;
 
     setState(() {
       _isLoading = true;
@@ -105,66 +120,67 @@ class _LoginPageState extends State<LoginPage> {
     });
 
     try {
-      // Trigger the Google account picker
+      // disconnect (not signOut) to always show the account picker
+      // wrapped in catchError so a missing prior session doesn't throw
+      await _googleSignIn.disconnect().catchError((_) {});
+
       final GoogleSignInAccount? googleUser = await _googleSignIn.signIn();
 
-      // User cancelled the picker
+      // User dismissed the picker
       if (googleUser == null) {
-        setState(() => _isLoading = false);
+        if (mounted) setState(() => _isLoading = false);
         return;
       }
 
-      // Obtain the auth details from the request
       final GoogleSignInAuthentication googleAuth =
           await googleUser.authentication;
 
-      // Ensure tokens are not null before proceeding
       if (googleAuth.accessToken == null || googleAuth.idToken == null) {
-        setState(() {
-          _errorMessage = 'Google sign-in failed: missing credentials.';
-          _isLoading = false;
-        });
+        if (mounted) {
+          setState(() {
+            _errorMessage = 'Google sign-in failed. Please try again.';
+            _isLoading = false;
+          });
+        }
         return;
       }
 
-      // Create a new credential for Firebase
       final credential = GoogleAuthProvider.credential(
         accessToken: googleAuth.accessToken,
         idToken: googleAuth.idToken,
       );
 
-      // Sign in with Firebase using the Google credential
-      final userCredential =
-          await FirebaseAuth.instance.signInWithCredential(credential);
+      await FirebaseAuth.instance.signInWithCredential(credential);
 
-      if (userCredential.user != null && mounted) {
+      if (mounted) {
         Navigator.pushNamedAndRemoveUntil(context, '/intro1', (r) => false);
       }
     } on FirebaseAuthException catch (e) {
+      if (!mounted) return;
       String msg;
       switch (e.code) {
         case 'account-exists-with-different-credential':
-          msg =
-              'An account already exists with this email. Try signing in differently.';
+          msg = 'An account already exists with this email.';
           break;
         case 'invalid-credential':
           msg = 'Invalid Google credentials. Please try again.';
           break;
         case 'operation-not-allowed':
-          msg = 'Google Sign-In is not enabled. Contact support.';
+          msg = 'Google Sign-In is not enabled.';
           break;
         case 'user-disabled':
           msg = 'This account has been disabled.';
           break;
+        case 'network-request-failed':
+          msg = 'Network error. Check your connection.';
+          break;
         default:
           msg = 'Google sign-in failed. Please try again.';
       }
-      if (mounted) setState(() => _errorMessage = msg);
-    } catch (e) {
-      if (mounted) {
-        setState(() =>
-            _errorMessage = 'Google sign-in failed. Please try again.');
-      }
+      setState(() => _errorMessage = msg);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _errorMessage = 'Google sign-in failed. Please try again.');
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
@@ -180,6 +196,7 @@ class _LoginPageState extends State<LoginPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              // Back button
               GestureDetector(
                 onTap: () => Navigator.pop(context),
                 child: const Row(
@@ -187,23 +204,28 @@ class _LoginPageState extends State<LoginPage> {
                   children: [
                     Icon(Icons.arrow_back, color: Color(0xFF1E5CB3), size: 18),
                     SizedBox(width: 4),
-                    Text("Back",
-                        style: TextStyle(
-                            color: Color(0xFF1E5CB3), fontSize: 14)),
+                    Text(
+                      "Back",
+                      style: TextStyle(color: Color(0xFF1E5CB3), fontSize: 14),
+                    ),
                   ],
                 ),
               ),
 
               const SizedBox(height: 24),
 
-              const Text("Welcome Back",
-                  style: TextStyle(
-                      fontSize: 28,
-                      fontWeight: FontWeight.bold,
-                      color: Color(0xFF1E5CB3))),
+              const Text(
+                "Welcome Back",
+                style: TextStyle(
+                    fontSize: 28,
+                    fontWeight: FontWeight.bold,
+                    color: Color(0xFF1E5CB3)),
+              ),
               const SizedBox(height: 4),
-              const Text("Sign in to your account",
-                  style: TextStyle(fontSize: 13, color: Colors.black54)),
+              const Text(
+                "Sign in to your account",
+                style: TextStyle(fontSize: 13, color: Colors.black54),
+              ),
 
               const SizedBox(height: 24),
 
@@ -213,15 +235,14 @@ class _LoginPageState extends State<LoginPage> {
                   const SizedBox(width: 24),
                   GestureDetector(
                     onTap: () => Navigator.pushNamed(context, '/register'),
-                    child:
-                        _TabItem(label: "Create account", isActive: false),
+                    child: _TabItem(label: "Create account", isActive: false),
                   ),
                 ],
               ),
 
               const SizedBox(height: 28),
 
-              // Error message
+              // Error banner
               if (_errorMessage != null)
                 Container(
                   margin: const EdgeInsets.only(bottom: 16),
@@ -238,24 +259,32 @@ class _LoginPageState extends State<LoginPage> {
                           color: Colors.red.shade400, size: 16),
                       const SizedBox(width: 8),
                       Expanded(
-                        child: Text(_errorMessage!,
-                            style: TextStyle(
-                                fontSize: 12, color: Colors.red.shade700)),
+                        child: Text(
+                          _errorMessage!,
+                          style: TextStyle(
+                              fontSize: 12, color: Colors.red.shade700),
+                        ),
                       ),
                     ],
                   ),
                 ),
 
-              const Text("EMAIL",
-                  style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.bold,
-                      color: Colors.brown,
-                      letterSpacing: 1.2)),
+              // Email field
+              const Text(
+                "EMAIL",
+                style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.bold,
+                    color: Colors.brown,
+                    letterSpacing: 1.2),
+              ),
               const SizedBox(height: 8),
               TextField(
                 controller: _emailController,
                 keyboardType: TextInputType.emailAddress,
+                autocorrect: false,
+                enableSuggestions: false,
+                textInputAction: TextInputAction.next,
                 decoration: InputDecoration(
                   hintText: "your@email.com",
                   hintStyle: const TextStyle(color: Colors.black38),
@@ -263,16 +292,13 @@ class _LoginPageState extends State<LoginPage> {
                       const Icon(Icons.email_outlined, color: Colors.brown),
                   filled: true,
                   fillColor: Colors.white,
-                  contentPadding:
-                      const EdgeInsets.symmetric(vertical: 14),
+                  contentPadding: const EdgeInsets.symmetric(vertical: 14),
                   border: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(10),
-                      borderSide:
-                          BorderSide(color: Colors.brown.shade200)),
+                      borderSide: BorderSide(color: Colors.brown.shade200)),
                   enabledBorder: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(10),
-                      borderSide:
-                          BorderSide(color: Colors.brown.shade200)),
+                      borderSide: BorderSide(color: Colors.brown.shade200)),
                   focusedBorder: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(10),
                       borderSide:
@@ -282,16 +308,23 @@ class _LoginPageState extends State<LoginPage> {
 
               const SizedBox(height: 20),
 
-              const Text("PASSWORD",
-                  style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.bold,
-                      color: Colors.brown,
-                      letterSpacing: 1.2)),
+              // Password field
+              const Text(
+                "PASSWORD",
+                style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.bold,
+                    color: Colors.brown,
+                    letterSpacing: 1.2),
+              ),
               const SizedBox(height: 8),
               TextField(
                 controller: _passwordController,
                 obscureText: _obscurePassword,
+                autocorrect: false,
+                enableSuggestions: false,
+                textInputAction: TextInputAction.done,
+                onSubmitted: (_) => _isLoading ? null : _signIn(),
                 decoration: InputDecoration(
                   hintText: "••••••",
                   hintStyle: const TextStyle(color: Colors.black38),
@@ -309,16 +342,13 @@ class _LoginPageState extends State<LoginPage> {
                   ),
                   filled: true,
                   fillColor: Colors.white,
-                  contentPadding:
-                      const EdgeInsets.symmetric(vertical: 14),
+                  contentPadding: const EdgeInsets.symmetric(vertical: 14),
                   border: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(10),
-                      borderSide:
-                          BorderSide(color: Colors.brown.shade200)),
+                      borderSide: BorderSide(color: Colors.brown.shade200)),
                   enabledBorder: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(10),
-                      borderSide:
-                          BorderSide(color: Colors.brown.shade200)),
+                      borderSide: BorderSide(color: Colors.brown.shade200)),
                   focusedBorder: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(10),
                       borderSide:
@@ -326,19 +356,23 @@ class _LoginPageState extends State<LoginPage> {
                 ),
               ),
 
+              // Forgot password
               Align(
                 alignment: Alignment.centerRight,
                 child: TextButton(
                   onPressed: () =>
                       Navigator.pushNamed(context, '/reset-password'),
-                  child: const Text("Forgot password?",
-                      style: TextStyle(
-                          color: Color(0xFF1E5CB3), fontSize: 13)),
+                  child: const Text(
+                    "Forgot password?",
+                    style: TextStyle(
+                        color: Color(0xFF1E5CB3), fontSize: 13),
+                  ),
                 ),
               ),
 
               const SizedBox(height: 8),
 
+              // Sign In button
               SizedBox(
                 width: double.infinity,
                 child: ElevatedButton(
@@ -355,23 +389,29 @@ class _LoginPageState extends State<LoginPage> {
                           height: 20,
                           width: 20,
                           child: CircularProgressIndicator(
-                              color: Colors.white, strokeWidth: 2))
-                      : const Text("Sign In",
+                              color: Colors.white, strokeWidth: 2),
+                        )
+                      : const Text(
+                          "Sign In",
                           style: TextStyle(
-                              fontSize: 16, fontWeight: FontWeight.bold)),
+                              fontSize: 16, fontWeight: FontWeight.bold),
+                        ),
                 ),
               ),
 
               const SizedBox(height: 24),
 
+              // Divider
               Row(
                 children: [
                   Expanded(child: Divider(color: Colors.brown.shade200)),
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 12),
-                    child: Text("or continue with",
-                        style: TextStyle(
-                            color: Colors.brown.shade400, fontSize: 12)),
+                    child: Text(
+                      "or continue with",
+                      style: TextStyle(
+                          color: Colors.brown.shade400, fontSize: 12),
+                    ),
                   ),
                   Expanded(child: Divider(color: Colors.brown.shade200)),
                 ],
@@ -379,7 +419,7 @@ class _LoginPageState extends State<LoginPage> {
 
               const SizedBox(height: 16),
 
-              // Google Sign-In button
+              // Google button
               SizedBox(
                 width: double.infinity,
                 child: GestureDetector(
@@ -391,16 +431,17 @@ class _LoginPageState extends State<LoginPage> {
                       borderRadius: BorderRadius.circular(10),
                       border: Border.all(color: Colors.brown.shade200),
                     ),
-                    child: Row(
+                    child: const Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        const Icon(Icons.g_mobiledata,
+                        Icon(Icons.g_mobiledata,
                             size: 20, color: Color(0xFF1E5CB3)),
-                        const SizedBox(width: 8),
-                        const Text("Continue with Google",
-                            style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w500)),
+                        SizedBox(width: 8),
+                        Text(
+                          "Continue with Google",
+                          style: TextStyle(
+                              fontSize: 13, fontWeight: FontWeight.w500),
+                        ),
                       ],
                     ),
                   ),
@@ -409,6 +450,7 @@ class _LoginPageState extends State<LoginPage> {
 
               const SizedBox(height: 24),
 
+              // Register link
               Center(
                 child: RichText(
                   text: TextSpan(
@@ -420,12 +462,14 @@ class _LoginPageState extends State<LoginPage> {
                         child: GestureDetector(
                           onTap: () =>
                               Navigator.pushNamed(context, '/register'),
-                          child: const Text("Register",
-                              style: TextStyle(
-                                color: Color(0xFF1E5CB3),
-                                fontWeight: FontWeight.bold,
-                                fontSize: 13,
-                              )),
+                          child: const Text(
+                            "Register",
+                            style: TextStyle(
+                              color: Color(0xFF1E5CB3),
+                              fontWeight: FontWeight.bold,
+                              fontSize: 13,
+                            ),
+                          ),
                         ),
                       ),
                     ],
@@ -449,15 +493,15 @@ class _TabItem extends StatelessWidget {
   Widget build(BuildContext context) {
     return Column(
       children: [
-        Text(label,
-            style: TextStyle(
-                fontSize: 14,
-                fontWeight:
-                    isActive ? FontWeight.bold : FontWeight.normal,
-                color: isActive ? Colors.brown : Colors.black45)),
+        Text(
+          label,
+          style: TextStyle(
+              fontSize: 14,
+              fontWeight: isActive ? FontWeight.bold : FontWeight.normal,
+              color: isActive ? Colors.brown : Colors.black45),
+        ),
         const SizedBox(height: 4),
-        if (isActive)
-          Container(height: 2, width: 60, color: Colors.brown),
+        if (isActive) Container(height: 2, width: 60, color: Colors.brown),
       ],
     );
   }

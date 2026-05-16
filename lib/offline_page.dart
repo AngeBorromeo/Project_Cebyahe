@@ -14,7 +14,6 @@ class _OfflinePageState extends State<OfflinePage> {
 
   List<SavedRoute> _downloadedRoutes = [];
 
-  // All routes available to download
   final List<SavedRoute> _availableRoutes = [
     SavedRoute(
       id: '01b_sm_pier1',
@@ -81,7 +80,6 @@ class _OfflinePageState extends State<OfflinePage> {
     ),
   ];
 
-  // id -> progress 0.0..1.0
   final Map<String, double> _downloadProgress = {};
 
   @override
@@ -140,6 +138,16 @@ class _OfflinePageState extends State<OfflinePage> {
     });
   }
 
+  /// Called from NavigationScreen when user favorites a route
+  Future<void> saveFavoriteRoute(SavedRoute route) async {
+    if (_isDownloaded(route.id)) return;
+    // Immediately add as downloaded (favorited from nav)
+    setState(() {
+      _downloadedRoutes.add(route.copyWith(downloadedAt: DateTime.now()));
+    });
+    await _persistRoutes();
+  }
+
   void _deleteRoute(SavedRoute route) {
     showDialog(
       context: context,
@@ -186,12 +194,27 @@ class _OfflinePageState extends State<OfflinePage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // ── Header matching the reference image ──────────────────────
+            // ── Header with back button ──────────────────────────────────
             Padding(
               padding: const EdgeInsets.fromLTRB(20, 20, 20, 4),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  // Back button
+                  GestureDetector(
+                    onTap: () => Navigator.pop(context),
+                    child: Container(
+                      padding: const EdgeInsets.all(6),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: Colors.amber.shade200),
+                      ),
+                      child: const Icon(Icons.arrow_back,
+                          color: Color(0xFFB8860B), size: 20),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -214,9 +237,7 @@ class _OfflinePageState extends State<OfflinePage> {
                   ),
                   // + Add more button
                   GestureDetector(
-                    onTap: () {
-                      // scroll to available section — already visible
-                    },
+                    onTap: () {},
                     child: Container(
                       padding: const EdgeInsets.symmetric(
                           horizontal: 12, vertical: 6),
@@ -247,7 +268,6 @@ class _OfflinePageState extends State<OfflinePage> {
                   children: [
                     const SizedBox(height: 16),
 
-                    // ── DOWNLOADED section ────────────────────────────────
                     if (_downloadedRoutes.isNotEmpty ||
                         _currentlyDownloading.isNotEmpty) ...[
                       const Text(
@@ -261,7 +281,6 @@ class _OfflinePageState extends State<OfflinePage> {
                       ),
                       const SizedBox(height: 10),
 
-                      // Completed downloads
                       ..._downloadedRoutes.map(
                         (r) => _DownloadedCard(
                           route: r,
@@ -270,7 +289,6 @@ class _OfflinePageState extends State<OfflinePage> {
                         ),
                       ),
 
-                      // In-progress downloads
                       ..._currentlyDownloading.map(
                         (r) => _DownloadingCard(
                           route: r,
@@ -281,7 +299,6 @@ class _OfflinePageState extends State<OfflinePage> {
                       const SizedBox(height: 20),
                     ],
 
-                    // ── AVAILABLE TO DOWNLOAD section ─────────────────────
                     if (_notDownloaded.isNotEmpty) ...[
                       const Text(
                         'AVAILABLE TO DOWNLOAD',
@@ -302,7 +319,6 @@ class _OfflinePageState extends State<OfflinePage> {
                       ),
                     ],
 
-                    // Empty state
                     if (_downloadedRoutes.isEmpty &&
                         _currentlyDownloading.isEmpty &&
                         _notDownloaded.isEmpty)
@@ -324,7 +340,6 @@ class _OfflinePageState extends State<OfflinePage> {
                         ),
                       ),
 
-                    // Storage summary at bottom
                     if (_downloadedRoutes.isNotEmpty)
                       Padding(
                         padding: const EdgeInsets.only(top: 8, bottom: 8),
@@ -351,7 +366,7 @@ class _OfflinePageState extends State<OfflinePage> {
   String _timeAgo(DateTime? dt) {
     if (dt == null) return 'recently';
     final diff = DateTime.now().difference(dt);
-    if (diff.inDays >= 1) return 'Updated ${diff.inDays}days ago';
+    if (diff.inDays >= 1) return 'Updated ${diff.inDays}d ago';
     if (diff.inHours >= 1) return 'Updated ${diff.inHours}h ago';
     return 'Updated just now';
   }
@@ -421,7 +436,6 @@ class _DownloadedCard extends StatelessWidget {
       ),
       child: Row(
         children: [
-          // Route icon
           Container(
             width: 40,
             height: 40,
@@ -429,12 +443,10 @@ class _DownloadedCard extends StatelessWidget {
               color: route.vehicleColor.withOpacity(0.1),
               borderRadius: BorderRadius.circular(10),
             ),
-            child: Icon(Icons.route_rounded,
-                color: route.vehicleColor, size: 20),
+            child: Icon(Icons.route_rounded, color: route.vehicleColor, size: 20),
           ),
           const SizedBox(width: 12),
 
-          // Info
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -447,10 +459,8 @@ class _DownloadedCard extends StatelessWidget {
                 Text('${route.from} → ${route.to}',
                     style: const TextStyle(fontSize: 11, color: Colors.black45)),
                 Text(timeAgo,
-                    style:
-                        const TextStyle(fontSize: 10, color: Colors.black38)),
+                    style: const TextStyle(fontSize: 10, color: Colors.black38)),
                 const SizedBox(height: 4),
-                // Progress bar (full)
                 ClipRRect(
                   borderRadius: BorderRadius.circular(4),
                   child: LinearProgressIndicator(
@@ -462,20 +472,17 @@ class _DownloadedCard extends StatelessWidget {
                 ),
                 const SizedBox(height: 2),
                 Text('${route.sizeMb.toStringAsFixed(1)} MB',
-                    style:
-                        const TextStyle(fontSize: 10, color: Colors.black38)),
+                    style: const TextStyle(fontSize: 10, color: Colors.black38)),
               ],
             ),
           ),
           const SizedBox(width: 12),
 
-          // Ready badge + delete
           Column(
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
               Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                 decoration: BoxDecoration(
                   color: Colors.green.shade50,
                   borderRadius: BorderRadius.circular(10),
@@ -536,8 +543,7 @@ class _DownloadingCard extends StatelessWidget {
               color: route.vehicleColor.withOpacity(0.1),
               borderRadius: BorderRadius.circular(10),
             ),
-            child: Icon(Icons.route_rounded,
-                color: route.vehicleColor, size: 20),
+            child: Icon(Icons.route_rounded, color: route.vehicleColor, size: 20),
           ),
           const SizedBox(width: 12),
 
@@ -551,8 +557,7 @@ class _DownloadingCard extends StatelessWidget {
                         fontWeight: FontWeight.bold,
                         color: Colors.black87)),
                 Text('${route.from} → ${route.to}',
-                    style:
-                        const TextStyle(fontSize: 11, color: Colors.black45)),
+                    style: const TextStyle(fontSize: 11, color: Colors.black45)),
                 const SizedBox(height: 6),
                 ClipRRect(
                   borderRadius: BorderRadius.circular(4),
@@ -565,14 +570,12 @@ class _DownloadingCard extends StatelessWidget {
                 ),
                 const SizedBox(height: 2),
                 Text('Downloading...${(progress * 100).toInt()}%',
-                    style:
-                        const TextStyle(fontSize: 10, color: Colors.black38)),
+                    style: const TextStyle(fontSize: 10, color: Colors.black38)),
               ],
             ),
           ),
           const SizedBox(width: 12),
 
-          // Percentage badge
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
             decoration: BoxDecoration(
@@ -626,8 +629,7 @@ class _AvailableCard extends StatelessWidget {
               color: route.vehicleColor.withOpacity(0.1),
               borderRadius: BorderRadius.circular(10),
             ),
-            child: Icon(Icons.route_rounded,
-                color: route.vehicleColor, size: 20),
+            child: Icon(Icons.route_rounded, color: route.vehicleColor, size: 20),
           ),
           const SizedBox(width: 12),
 
@@ -641,17 +643,14 @@ class _AvailableCard extends StatelessWidget {
                         fontWeight: FontWeight.bold,
                         color: Colors.black87)),
                 Text('${route.from} → ${route.to}',
-                    style:
-                        const TextStyle(fontSize: 11, color: Colors.black45)),
-                Text('-${route.sizeMb.toStringAsFixed(1)} MB',
-                    style:
-                        const TextStyle(fontSize: 10, color: Colors.black38)),
+                    style: const TextStyle(fontSize: 11, color: Colors.black45)),
+                Text('${route.sizeMb.toStringAsFixed(1)} MB',
+                    style: const TextStyle(fontSize: 10, color: Colors.black38)),
               ],
             ),
           ),
           const SizedBox(width: 8),
 
-          // Save button
           GestureDetector(
             onTap: onDownload,
             child: Container(
